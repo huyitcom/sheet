@@ -19,13 +19,14 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SHEET_CONFIG,
-  MAX_PRINTER_WIDTH_CM,
   PHOTO_SIZE_PRESETS,
+  PaperRollWidthCm,
   PhotoAdjustments,
   PhotoItem,
   PhotoSizePresetId,
   SheetConfig,
   appendPhotosToSheets,
+  applyPaperRollWidth,
   applyPhotoSizePreset,
   computeCoverTransform,
   computeSheetGeometry,
@@ -42,7 +43,7 @@ import {
 import { renderSheetToDataUrl } from './utils/exportSheetCanvas';
 import {
   isImageFile,
-  processFilesInMicroBatches,
+  processFilesProgressively,
   revokePhotoItemUrls,
 } from './utils/imageProxy';
 import { InteractivePhotoSlot } from './components/InteractivePhotoSlot';
@@ -103,6 +104,10 @@ export default function App() {
 
   const canvasViewportRef = useRef<HTMLDivElement>(null);
   const quickUploadInputRef = useRef<HTMLInputElement>(null);
+  const configRef = useRef<SheetConfig>(config);
+  configRef.current = config;
+  const clearGenerationRef = useRef<number>(0);
+  const activeUploadJobsRef = useRef<number>(0);
   const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
     width: 820,
     height: 580,
@@ -192,86 +197,172 @@ export default function App() {
     }, 5000);
   };
 
-  // Batch upload with non-blocking micro-batch Smart Proxy generation:
-  // Every 9 photos automatically creates a new sheet without blocking the main thread or filling RAM.
+  // Batch upload with progressive per-photo streaming:
+  // Each photo displays its thumbnail in the gallery and on the Sheet immediately as soon as it finishes decoding.
   const handleUploadFiles = async (fileList: FileList) => {
     const imageFiles = Array.from(fileList).filter(isImageFile);
     if (imageFiles.length === 0) return;
 
-    setUploadProgress({ done: 0, total: imageFiles.length });
+    const myGeneration = clearGenerationRef.current;
+    activeUploadJobsRef.current += 1;
+    setUploadProgress((prev) =>
+      prev
+        ? { done: prev.done, total: prev.total + imageFiles.length }
+        : { done: 0, total: imageFiles.length }
+    );
+
+    let insertedCount = 0;
+    let latestTotalSheets = 1;
+
     try {
-      const loadedItems = await processFilesInMicroBatches({
+      await processFilesProgressively({
         fileList: imageFiles,
-        config,
-        batchSize: 4,
-        onProgress: (done, total) => {
-          setUploadProgress({ done, total });
+        getConfig: () => configRef.current,
+        concurrency: 3,
+        isCancelled: () => clearGenerationRef.current !== myGeneration,
+        onItemReady: (item, itemIndex) => {
+          if (clearGenerationRef.current !== myGeneration) {
+            revokePhotoItemUrls(item);
+            return;
+          }
+          insertedCount += 1;
+          setUploadProgress((prev) =>
+            prev
+              ? { done: Math.min(prev.total, prev.done + 1), total: prev.total }
+              : null
+          );
+          setSlots((prev) => {
+            const curSlotsPerSheet =
+              configRef.current.cols * configRef.current.rows;
+            const res = appendPhotosToSheets(prev, [item], curSlotsPerSheet);
+            latestTotalSheets = res.totalSheets;
+            if (itemIndex === 0) {
+              const targetSheet = Math.floor(
+                res.firstInsertedGlobalIndex / curSlotsPerSheet
+              );
+              const targetSlot =
+                (res.firstInsertedGlobalIndex % curSlotsPerSheet) + 1;
+              queueMicrotask(() => {
+                setActiveSheetIndex(targetSheet);
+                setSelectedSlotNumber(targetSlot);
+              });
+            }
+            return res.slots;
+          });
         },
       });
-      if (loadedItems.length === 0) return;
-
-      setSlots((prev) => {
-        const res = appendPhotosToSheets(prev, loadedItems, slotsPerSheet);
-        const targetSheet = Math.floor(res.firstInsertedGlobalIndex / slotsPerSheet);
-        const targetSlot = (res.firstInsertedGlobalIndex % slotsPerSheet) + 1;
-        setActiveSheetIndex(targetSheet);
-        setSelectedSlotNumber(targetSlot);
-        showToast(
-          `Đã nạp & nén Smart Proxy ${loadedItems.length} ảnh (Tổng ${res.totalSheets} Sheet · Chuyển tờ tức thì, xuất in giữ nguyên 300 DPI).`
-        );
-        return res.slots;
-      });
     } finally {
-      setUploadProgress(null);
+      if (clearGenerationRef.current === myGeneration) {
+        activeUploadJobsRef.current = Math.max(
+          0,
+          activeUploadJobsRef.current - 1
+        );
+        if (activeUploadJobsRef.current === 0) {
+          setUploadProgress(null);
+        }
+        if (insertedCount > 0) {
+          showToast(
+            `Đã nạp & nén Smart Proxy ${insertedCount} ảnh (Tổng ${latestTotalSheets} Sheet · Chuyển tờ tức thì, xuất in giữ nguyên 300 DPI).`
+          );
+        }
+      }
     }
   };
 
-  // Direct drop or file replacement into a specific frame (#1..#9) on the sheet
+  // Direct drop or file replacement into a specific frame (#1..#N) on the sheet with progressive streaming
   const handleDropFilesIntoSlot = async (globalSlotIndex: number, fileList: FileList) => {
     const imageFiles = Array.from(fileList).filter(isImageFile);
     if (imageFiles.length === 0) return;
 
-    setUploadProgress({ done: 0, total: imageFiles.length });
+    const myGeneration = clearGenerationRef.current;
+    activeUploadJobsRef.current += 1;
+    setUploadProgress((prev) =>
+      prev
+        ? { done: prev.done, total: prev.total + imageFiles.length }
+        : { done: 0, total: imageFiles.length }
+    );
+
+    let insertedCount = 0;
+    let firstPhotoName = '';
+    let latestTotalSheets = 1;
+
     try {
-      const loadedItems = await processFilesInMicroBatches({
+      await processFilesProgressively({
         fileList: imageFiles,
-        config,
-        batchSize: 4,
-        onProgress: (done, total) => {
-          setUploadProgress({ done, total });
+        getConfig: () => configRef.current,
+        concurrency: 3,
+        isCancelled: () => clearGenerationRef.current !== myGeneration,
+        onItemReady: (item, itemIndex) => {
+          if (clearGenerationRef.current !== myGeneration) {
+            revokePhotoItemUrls(item);
+            return;
+          }
+          insertedCount += 1;
+          setUploadProgress((prev) =>
+            prev
+              ? { done: Math.min(prev.total, prev.done + 1), total: prev.total }
+              : null
+          );
+          if (itemIndex === 0) {
+            firstPhotoName = item.name;
+          }
+          setSlots((prev) => {
+            const curSlotsPerSheet =
+              configRef.current.cols * configRef.current.rows;
+            if (itemIndex === 0) {
+              const oldPhoto = prev[globalSlotIndex];
+              if (oldPhoto) {
+                queueMicrotask(() => revokePhotoItemUrls(oldPhoto));
+              }
+              const updated = replaceOrInsertPhotosAtSlot(
+                prev,
+                globalSlotIndex,
+                [item],
+                curSlotsPerSheet
+              );
+              latestTotalSheets = Math.max(
+                1,
+                Math.ceil(updated.length / curSlotsPerSheet)
+              );
+              const targetSheet = Math.floor(globalSlotIndex / curSlotsPerSheet);
+              const targetSlot = (globalSlotIndex % curSlotsPerSheet) + 1;
+              queueMicrotask(() => {
+                setActiveSheetIndex(targetSheet);
+                setSelectedSlotNumber(targetSlot);
+              });
+              return updated;
+            }
+            const res = appendPhotosToSheets(prev, [item], curSlotsPerSheet);
+            latestTotalSheets = res.totalSheets;
+            return res.slots;
+          });
         },
       });
-      if (loadedItems.length === 0) return;
-
-      const targetSheet = Math.floor(globalSlotIndex / slotsPerSheet);
-      const targetSlot = (globalSlotIndex % slotsPerSheet) + 1;
-
-      setSlots((prev) => {
-        if (prev[globalSlotIndex]) {
-          revokePhotoItemUrls(prev[globalSlotIndex]);
-        }
-        const updated = replaceOrInsertPhotosAtSlot(
-          prev,
-          globalSlotIndex,
-          loadedItems,
-          slotsPerSheet
-        );
-        setActiveSheetIndex(targetSheet);
-        setSelectedSlotNumber(targetSlot);
-        if (loadedItems.length === 1) {
-          showToast(
-            `Đã thay ảnh "${loadedItems[0].name}" vào Tờ ${targetSheet + 1} · Khung #${targetSlot}.`
-          );
-        } else {
-          const newTotalSheets = Math.max(1, Math.ceil(updated.length / slotsPerSheet));
-          showToast(
-            `Đã chèn ${loadedItems.length} ảnh bắt đầu từ Khung #${targetSlot} (Tổng ${newTotalSheets} Sheet).`
-          );
-        }
-        return updated;
-      });
     } finally {
-      setUploadProgress(null);
+      if (clearGenerationRef.current === myGeneration) {
+        activeUploadJobsRef.current = Math.max(
+          0,
+          activeUploadJobsRef.current - 1
+        );
+        if (activeUploadJobsRef.current === 0) {
+          setUploadProgress(null);
+        }
+        if (insertedCount > 0) {
+          const curSlotsPerSheet =
+            configRef.current.cols * configRef.current.rows;
+          const targetSheet = Math.floor(globalSlotIndex / curSlotsPerSheet);
+          const targetSlot = (globalSlotIndex % curSlotsPerSheet) + 1;
+          if (insertedCount === 1) {
+            showToast(
+              `Đã thay ảnh "${firstPhotoName}" vào Tờ ${targetSheet + 1} · Khung #${targetSlot}.`
+            );
+          } else {
+            showToast(
+              `Đã chèn ${insertedCount} ảnh bắt đầu từ Khung #${targetSlot} (Tổng ${latestTotalSheets} Sheet).`
+            );
+          }
+        }
+      }
     }
   };
 
@@ -432,13 +523,29 @@ export default function App() {
     setActiveSheetIndex(0);
     setSelectedSlotNumber(1);
     showToast(
-      `Khổ ảnh ${preset.label} (${nextConfig.cols}×${nextConfig.rows} = ${nextSlotsPerSheet} ảnh/tờ · Sheet ${nextGeom.totalWidthCm} × ${nextGeom.totalHeightCm} cm ≤ ${MAX_PRINTER_WIDTH_CM} cm).`
+      `Khổ ảnh ${preset.label} (${nextConfig.cols}×${nextConfig.rows} = ${nextSlotsPerSheet} ảnh/tờ · Sheet ${nextGeom.totalWidthCm} × ${nextGeom.totalHeightCm} cm ≤ ${nextConfig.maxPaperWidthCm} cm).`
+    );
+  };
+
+  const handleSelectPaperWidth = (paperWidthCm: PaperRollWidthCm) => {
+    const nextConfig = applyPaperRollWidth(config, paperWidthCm);
+    const nextSlotsPerSheet = nextConfig.cols * nextConfig.rows;
+    const nextGeom = computeSheetGeometry(nextConfig);
+
+    setConfig(nextConfig);
+    setMinSheetsCount(1);
+    setSlots((prev) => reflowSlotsForSheetSize(prev, nextSlotsPerSheet, 1));
+    setActiveSheetIndex(0);
+    setSelectedSlotNumber(1);
+    showToast(
+      `Đã chọn khổ giấy ${paperWidthCm} cm (${nextConfig.cols}×${nextConfig.rows} = ${nextSlotsPerSheet} ảnh/tờ · Sheet ${nextGeom.totalWidthCm} × ${nextGeom.totalHeightCm} cm).`
     );
   };
 
   const handleUpdateConfig = (patch: Partial<SheetConfig>) => {
     const prevConfig = config;
-    const next = enforceMaxSheetWidth({ ...prevConfig, ...patch }, MAX_PRINTER_WIDTH_CM);
+    const merged: SheetConfig = { ...prevConfig, ...patch };
+    const next = enforceMaxSheetWidth(merged, merged.maxPaperWidthCm);
     const prevCapacity = prevConfig.cols * prevConfig.rows;
     const nextCapacity = next.cols * next.rows;
     const shouldRecomputeRotation =
@@ -736,6 +843,9 @@ export default function App() {
           onRemoveSlotPhoto={handleRemoveSlotPhoto}
           onAddEmptySheet={handleAddEmptySheet}
           onClearAll={() => {
+            clearGenerationRef.current += 1;
+            activeUploadJobsRef.current = 0;
+            setUploadProgress(null);
             slots.forEach((p) => revokePhotoItemUrls(p));
             setMinSheetsCount(1);
             setSlots(Array.from({ length: slotsPerSheet }, () => null));
@@ -793,10 +903,10 @@ export default function App() {
 
             {/* Canvas Tools */}
             <div className="flex items-center gap-1.5 shrink-0">
-              {/* Quick Photo Print Size Selector (max 60 cm sheet width) */}
+              {/* Quick Photo Print Size Selector */}
               <select
                 aria-label="Chọn khổ ảnh in trên Sheet"
-                title={`Khổ ảnh đang chọn: ${activePreset.label} · Tờ Sheet ${sheetGeometry.totalWidthCm} × ${sheetGeometry.totalHeightCm} cm (ngang ≤ ${MAX_PRINTER_WIDTH_CM} cm)`}
+                title={`Khổ ảnh đang chọn: ${activePreset.label} · Tờ Sheet ${sheetGeometry.totalWidthCm} × ${sheetGeometry.totalHeightCm} cm (khổ giấy ${config.maxPaperWidthCm} cm)`}
                 value={config.presetId}
                 onChange={(e) =>
                   handleSelectPreset(e.target.value as PhotoSizePresetId)
@@ -881,7 +991,7 @@ export default function App() {
                 width: `${sheetGeometry.totalWidthPx * previewScale}px`,
                 height: `${sheetGeometry.totalHeightPx * previewScale}px`,
               }}
-              className="bg-white shadow-md border border-slate-300 dark:border-slate-700 dark:shadow-2xl dark:shadow-black/50 shrink-0 transition-all duration-150 overflow-hidden"
+              className="bg-white shadow-md border border-slate-300 dark:border-slate-700 dark:shadow-2xl dark:shadow-black/50 shrink-0 transition-shadow duration-150 overflow-hidden"
             >
               {/* Render all 9 photo frames (18x13cm each) */}
               {currentSheet.slots.map((slotItem) => {
@@ -966,6 +1076,7 @@ export default function App() {
           onSnapToCoverBounds={handleSnapToCoverBounds}
           onReplaceSlotFiles={handleDropFilesIntoSlot}
           onSelectPreset={handleSelectPreset}
+          onSelectPaperWidth={handleSelectPaperWidth}
           onUpdateConfig={handleUpdateConfig}
           onResetConfig={handleResetConfig}
           onResetAllPhotosFit={handleResetAllPhotosFit}

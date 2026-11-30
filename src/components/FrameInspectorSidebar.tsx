@@ -23,12 +23,15 @@ import {
   PhotoItem,
   PhotoSizePresetId,
   PHOTO_SIZE_PRESETS,
+  PaperRollWidthCm,
+  PAPER_ROLL_WIDTH_OPTIONS,
   MAX_PRINTER_WIDTH_CM,
   SheetConfig,
   SlotGeometry,
   computeCoverTransform,
   computeSheetGeometry,
   getMaxColsForPrinterWidth,
+  getOptimalColsForPreset,
   getPhotoSizePreset,
   DEFAULT_SHEET_CONFIG,
   pxToMm,
@@ -48,6 +51,7 @@ interface FrameInspectorSidebarProps {
   selectedPhoto: PhotoItem | null;
   config: SheetConfig;
   onSelectPreset: (presetId: PhotoSizePresetId) => void;
+  onSelectPaperWidth: (paperWidthCm: PaperRollWidthCm) => void;
   onUpdatePhoto: (photoId: string, patch: Partial<PhotoItem>) => void;
   onApplyAdjustmentsToSheet: (adjustments: PhotoAdjustments) => void;
   onResetFitCenter: (photoId: string) => void;
@@ -66,6 +70,7 @@ export const FrameInspectorSidebar: React.FC<FrameInspectorSidebarProps> = ({
   selectedPhoto,
   config,
   onSelectPreset,
+  onSelectPaperWidth,
   onUpdatePhoto,
   onApplyAdjustmentsToSheet,
   onResetFitCenter,
@@ -78,8 +83,9 @@ export const FrameInspectorSidebar: React.FC<FrameInspectorSidebarProps> = ({
   const replaceFileInputRef = React.useRef<HTMLInputElement>(null);
   const displaySlotNumber = selectedGlobalSlotIndex + 1;
   const activePreset = getPhotoSizePreset(config.presetId);
+  const activePaperWidthCm = config.maxPaperWidthCm ?? MAX_PRINTER_WIDTH_CM;
   const sheetGeom = computeSheetGeometry(config);
-  const maxColsAllowed = getMaxColsForPrinterWidth(config, MAX_PRINTER_WIDTH_CM);
+  const maxColsAllowed = getMaxColsForPrinterWidth(config, activePaperWidthCm);
   const slotsPerSheet = config.cols * config.rows;
 
   const photoAdj = normalizePhotoAdjustments(selectedPhoto?.adjustments);
@@ -642,6 +648,53 @@ export const FrameInspectorSidebar: React.FC<FrameInspectorSidebarProps> = ({
         ) : (
           /* Tab 2: Lab Sheet & Margin Configuration */
           <div className="space-y-4">
+            {/* Paper Roll Width Selector (50, 60, 90 cm) */}
+            <div className="space-y-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Khổ giấy máy in (Cuộn)
+                </h3>
+                <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 tabular-nums">
+                  Tối đa {activePaperWidthCm} cm
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Chọn khổ giấy cuộn máy in"
+                className="grid grid-cols-3 gap-1.5"
+              >
+                {PAPER_ROLL_WIDTH_OPTIONS.map((widthCm) => {
+                  const isActive = activePaperWidthCm === widthCm;
+                  return (
+                    <button
+                      key={widthCm}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => onSelectPaperWidth(widthCm)}
+                      className={`px-2 py-2 rounded-lg border text-center transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:text-white dark:border-blue-500 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <div className="text-xs font-bold tabular-nums leading-tight">
+                        Khổ {widthCm}
+                      </div>
+                      <div
+                        className={`text-[10px] tabular-nums mt-0.5 ${
+                          isActive
+                            ? 'text-slate-300 dark:text-blue-100'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        ≤ {widthCm} cm
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Photo Print Size Presets (6x9, 9x12, 10x15, 13x18, 15x21 cm) */}
             <div className="space-y-2 pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between">
@@ -649,14 +702,20 @@ export const FrameInspectorSidebar: React.FC<FrameInspectorSidebarProps> = ({
                   Khổ ảnh trên Sheet
                 </h3>
                 <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
-                  Ngang ≤ {MAX_PRINTER_WIDTH_CM} cm
+                  Ngang ≤ {activePaperWidthCm} cm
                 </span>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5">
                 {PHOTO_SIZE_PRESETS.map((preset) => {
                   const isActive = config.presetId === preset.id;
-                  const count = preset.defaultCols * preset.defaultRows;
+                  const colsForPaper = getOptimalColsForPreset(
+                    preset,
+                    activePaperWidthCm,
+                    config.dpi,
+                    config.leftMarginPx
+                  );
+                  const count = colsForPaper * preset.defaultRows;
                   return (
                     <button
                       key={preset.id}
@@ -685,7 +744,7 @@ export const FrameInspectorSidebar: React.FC<FrameInspectorSidebarProps> = ({
                 })}
               </div>
 
-              {/* Live Sheet Dimensions & 60cm Printer Width Gauge */}
+              {/* Live Sheet Dimensions & Printer Width Gauge */}
               <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-slate-800/70 dark:border-slate-700/80 space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-600 dark:text-slate-400 font-medium">Kích thước Sheet in:</span>
@@ -702,25 +761,25 @@ export const FrameInspectorSidebar: React.FC<FrameInspectorSidebarProps> = ({
                 <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
                   <div
                     className={`h-full transition-all duration-200 ${
-                      sheetGeom.totalWidthCm > MAX_PRINTER_WIDTH_CM
+                      sheetGeom.totalWidthCm > activePaperWidthCm
                         ? 'bg-red-600'
                         : 'bg-emerald-600 dark:bg-emerald-500'
                     }`}
                     style={{
                       width: `${Math.min(
                         100,
-                        Math.round((sheetGeom.totalWidthCm / MAX_PRINTER_WIDTH_CM) * 100)
+                        Math.round((sheetGeom.totalWidthCm / activePaperWidthCm) * 100)
                       )}%`,
                     }}
                   />
                 </div>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  Đang dùng {sheetGeom.totalWidthCm} / {MAX_PRINTER_WIDTH_CM}.0 cm chiều ngang máy in (tối đa {maxColsAllowed} cột cho khổ {activePreset.label}).
+                  Đang dùng {sheetGeom.totalWidthCm} / {activePaperWidthCm}.0 cm chiều ngang máy in (tối đa {maxColsAllowed} cột cho khổ {activePreset.label}).
                 </p>
               </div>
             </div>
 
-            {/* Custom Sheet Grid (Cols x Rows) within 60cm Printer Width */}
+            {/* Custom Sheet Grid (Cols x Rows) within Selected Printer Width */}
             <div className="grid grid-cols-2 gap-2.5 pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="space-y-1">
                 <label

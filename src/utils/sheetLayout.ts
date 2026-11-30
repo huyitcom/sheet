@@ -8,7 +8,11 @@ export type PhotoSizePresetId = '6x9' | '9x12' | '10x15' | '13x18' | '15x21';
 
 export type ExportSharpenMode = 'off' | 'standard' | 'high';
 
-export const MAX_PRINTER_WIDTH_CM = 60;
+export type PaperRollWidthCm = 50 | 60 | 90;
+
+export const PAPER_ROLL_WIDTH_OPTIONS: PaperRollWidthCm[] = [50, 60, 90];
+
+export const MAX_PRINTER_WIDTH_CM: PaperRollWidthCm = 60;
 
 export interface PhotoSizePreset {
   id: PhotoSizePresetId;
@@ -100,6 +104,7 @@ export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
 
 export interface SheetConfig {
   presetId: PhotoSizePresetId;
+  maxPaperWidthCm: PaperRollWidthCm;
   dpi: number;
   cols: number;
   rows: number;
@@ -207,6 +212,7 @@ export interface SheetPage {
  */
 export const DEFAULT_SHEET_CONFIG: SheetConfig = {
   presetId: '13x18',
+  maxPaperWidthCm: 60,
   dpi: 300,
   cols: 3,
   rows: 3,
@@ -259,11 +265,11 @@ export function getMaxColsForPrinterWidth(
 }
 
 /**
- * Ensures any SheetConfig update never exceeds the 60 cm printer max width.
+ * Ensures any SheetConfig update never exceeds the selected paper roll width (50, 60, or 90 cm).
  */
 export function enforceMaxSheetWidth(
   config: SheetConfig,
-  maxWidthCm: number = MAX_PRINTER_WIDTH_CM
+  maxWidthCm: number = config.maxPaperWidthCm ?? MAX_PRINTER_WIDTH_CM
 ): SheetConfig {
   const maxCols = getMaxColsForPrinterWidth(config, maxWidthCm);
   const safeCols = Math.max(1, Math.min(config.cols, maxCols));
@@ -276,25 +282,79 @@ export function enforceMaxSheetWidth(
 }
 
 /**
- * Applies a photo size preset (6x9, 9x12, 10x15, 13x18, 15x21 cm) while preserving user preferences
- * and guaranteeing sheet width <= 60 cm.
+ * Computes the optimal column count for a photo preset given the selected paper roll width.
+ */
+export function getOptimalColsForPreset(
+  preset: PhotoSizePreset,
+  maxWidthCm: PaperRollWidthCm,
+  dpi: number = 300,
+  leftMarginPx: number = 0
+): number {
+  return getMaxColsForPrinterWidth(
+    {
+      cellWidthPx: preset.cellWidthPx,
+      colGutterPx: preset.colGutterPx,
+      leftMarginPx,
+      rightStripPx: preset.rightStripPx,
+      dpi,
+    },
+    maxWidthCm
+  );
+}
+
+/**
+ * Applies a photo size preset (6x9, 9x12, 10x15, 13x18, 15x21 cm) while preserving the
+ * user's selected paper roll width (50, 60, or 90 cm) and packing optimal columns within it.
  */
 export function applyPhotoSizePreset(
   currentConfig: SheetConfig,
   presetId: PhotoSizePresetId
 ): SheetConfig {
   const preset = getPhotoSizePreset(presetId);
-  return enforceMaxSheetWidth({
+  const paperWidthCm = currentConfig.maxPaperWidthCm ?? MAX_PRINTER_WIDTH_CM;
+  const optimalCols = getOptimalColsForPreset(
+    preset,
+    paperWidthCm,
+    currentConfig.dpi,
+    currentConfig.leftMarginPx
+  );
+  return enforceMaxSheetWidth(
+    {
+      ...currentConfig,
+      presetId: preset.id,
+      maxPaperWidthCm: paperWidthCm,
+      cellWidthPx: preset.cellWidthPx,
+      cellHeightPx: preset.cellHeightPx,
+      cols: optimalCols,
+      rows: preset.defaultRows,
+      colGutterPx: preset.colGutterPx,
+      rowGutterPx: preset.rowGutterPx,
+      rightStripPx: preset.rightStripPx,
+    },
+    paperWidthCm
+  );
+}
+
+/**
+ * Switches the printer paper roll width (50, 60, or 90 cm) and automatically updates
+ * the grid column count to fit optimally within the chosen roll width.
+ */
+export function applyPaperRollWidth(
+  currentConfig: SheetConfig,
+  paperWidthCm: PaperRollWidthCm
+): SheetConfig {
+  const nextBase: SheetConfig = {
     ...currentConfig,
-    presetId: preset.id,
-    cellWidthPx: preset.cellWidthPx,
-    cellHeightPx: preset.cellHeightPx,
-    cols: preset.defaultCols,
-    rows: preset.defaultRows,
-    colGutterPx: preset.colGutterPx,
-    rowGutterPx: preset.rowGutterPx,
-    rightStripPx: preset.rightStripPx,
-  });
+    maxPaperWidthCm: paperWidthCm,
+  };
+  const maxCols = getMaxColsForPrinterWidth(nextBase, paperWidthCm);
+  return enforceMaxSheetWidth(
+    {
+      ...nextBase,
+      cols: maxCols,
+    },
+    paperWidthCm
+  );
 }
 
 /**

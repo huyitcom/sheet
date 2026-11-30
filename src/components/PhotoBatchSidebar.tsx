@@ -61,6 +61,16 @@ export const PhotoBatchSidebar: React.FC<PhotoBatchSidebarProps> = React.memo(({
     return count;
   }, [slots, activeSheetStartIdx, activeSheetEndIdx]);
 
+  const pendingUploadCount = uploadProgress
+    ? Math.max(0, uploadProgress.total - uploadProgress.done)
+    : 0;
+
+  const visibleSkeletonCount =
+    pendingUploadCount > 0 &&
+    (filterMode === 'all' || activeSheetFilledCount < slotsPerSheet)
+      ? Math.min(pendingUploadCount, 6)
+      : 0;
+
   const visibleEntries = useMemo(() => {
     const entries: Array<{ photo: PhotoItem; globalIndex: number }> = [];
     if (filterMode === 'active-sheet') {
@@ -283,7 +293,7 @@ export const PhotoBatchSidebar: React.FC<PhotoBatchSidebarProps> = React.memo(({
           </div>
         )}
 
-        {filledPhotosCount === 0 ? (
+        {filledPhotosCount === 0 && visibleSkeletonCount === 0 ? (
           <div className="h-full min-h-[220px] flex flex-col items-center justify-center py-8 px-3 text-center space-y-3 rounded-xl border border-dashed border-transparent hover:border-slate-300 dark:hover:border-slate-700 transition-colors">
             <Images className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -298,7 +308,7 @@ export const PhotoBatchSidebar: React.FC<PhotoBatchSidebarProps> = React.memo(({
               <span>Chọn ảnh từ máy tính</span>
             </button>
           </div>
-        ) : visibleEntries.length === 0 ? (
+        ) : visibleEntries.length === 0 && visibleSkeletonCount === 0 ? (
           <div className="py-8 px-3 text-center space-y-2">
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Tờ {activeSheetIndex + 1} hiện đang trống.
@@ -317,7 +327,7 @@ export const PhotoBatchSidebar: React.FC<PhotoBatchSidebarProps> = React.memo(({
             aria-label="Lưới thư viện ảnh"
             className="grid grid-cols-3 gap-2"
           >
-            {visibleEntries.map(({ photo, globalIndex }) => {
+            {visibleEntries.map(({ photo, globalIndex }, entryIdx) => {
               const sheetIdx = Math.floor(globalIndex / slotsPerSheet);
               const slotNum = (globalIndex % slotsPerSheet) + 1;
               const isSelected =
@@ -377,7 +387,7 @@ export const PhotoBatchSidebar: React.FC<PhotoBatchSidebarProps> = React.memo(({
                   <img
                     src={photo.thumbUrl || photo.previewUrl || photo.url}
                     alt={photo.name}
-                    loading="lazy"
+                    loading={entryIdx < 24 ? 'eager' : 'lazy'}
                     decoding="async"
                     referrerPolicy="no-referrer"
                     draggable={false}
@@ -405,6 +415,18 @@ export const PhotoBatchSidebar: React.FC<PhotoBatchSidebarProps> = React.memo(({
                 </div>
               );
             })}
+
+            {visibleSkeletonCount > 0 &&
+              Array.from({ length: visibleSkeletonCount }).map((_, idx) => (
+                <div
+                  key={`loading-thumb-${idx}`}
+                  data-testid="photo-thumb-skeleton"
+                  aria-label="Đang tạo ảnh thu nhỏ"
+                  className="aspect-square rounded-lg border border-dashed border-blue-200 dark:border-blue-800/80 bg-slate-100/80 dark:bg-slate-800/70 flex flex-col items-center justify-center gap-1 animate-pulse"
+                >
+                  <Loader2 className="w-4 h-4 text-blue-500/80 dark:text-blue-400/80 animate-spin" />
+                </div>
+              ))}
           </div>
         )}
       </div>

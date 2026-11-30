@@ -375,3 +375,117 @@ test('basic photo adjustments (brightness, contrast, temperature, saturation) co
   assert.equal(desatPx[3], 255, 'Alpha channel must remain preserved');
 });
 
+test('runOrderedStreamingPool emits each finished thumbnail progressively in order before batch completes and handles cancellation', async () => {
+  const { runOrderedStreamingPool } = await import('./imageProxy');
+
+  // 1. Progressive streaming + order preservation even when later items finish faster
+  const delaysMs = [15, 35, 5, 25, 10];
+  let activeWorkers = 0;
+  let peakWorkers = 0;
+  const emittedEvents: Array<{ value: string; index: number; finishedSoFar: number }> = [];
+  let completedWorkers = 0;
+
+  const finalResults = await runOrderedStreamingPool<number, string>({
+    items: delaysMs,
+    concurrency: 3,
+    yieldBetweenEmitsMs: 0,
+    worker: async (delay, idx) => {
+      activeWorkers += 1;
+      peakWorkers = Math.max(peakWorkers, activeWorkers);
+      await new Promise((r) => setTimeout(r, delay));
+      activeWorkers -= 1;
+      completedWorkers += 1;
+      return `photo-${idx + 1}`;
+    },
+    onItemReady: (val, idx) => {
+      emittedEvents.push({ value: val, index: idx, finishedSoFar: completedWorkers });
+    },
+  });
+
+  assert.ok(peakWorkers <= 3, `Concurrency must not exceed 3 (was ${peakWorkers})`);
+  assert.deepEqual(finalResults, ['photo-1', 'photo-2', 'photo-3', 'photo-4', 'photo-5']);
+  assert.deepEqual(
+    emittedEvents.map((e) => e.value),
+    ['photo-1', 'photo-2', 'photo-3', 'photo-4', 'photo-5'],
+    'Emitted thumbnails must preserve exact input order'
+  );
+  // First photo must emit BEFORE all 5 photos have finished decoding
+  assert.ok(
+    emittedEvents[0].finishedSoFar < delaysMs.length,
+    `First thumbnail should appear before full batch completes (emitted when ${emittedEvents[0].finishedSoFar}/${delaysMs.length} finished)`
+  );
+
+  // 2. Cancellation mid-flight stops scheduling remaining items and calls onCancelledResult for in-flight items
+  let cancelled = false;
+  const emittedBeforeCancel: string[] = [];
+  const revokedAfterCancel: string[] = [];
+  let startedCount = 0;
+
+  await runOrderedStreamingPool<number, string>({
+    items: [1, 2, 3, 4, 5, 6],
+    concurrency: 2,
+    yieldBetweenEmitsMs: 0,
+    isCancelled: () => cancelled,
+    worker: async (num) => {
+      startedCount += 1;
+      await new Promise((r) => setTimeout(r, num === 1 ? 5 : 25));
+      return `cancel-photo-${num}`;
+    },
+    onItemReady: (val) => {
+      emittedBeforeCancel.push(val);
+      cancelled = true;
+    },
+    onCancelledResult: (val) => {
+      revokedAfterCancel.push(val);
+    },
+  });
+
+  assert.deepEqual(emittedBeforeCancel, ['cancel-photo-1']);
+  assert.ok(startedCount < 6, 'Cancelled pool must stop scheduling remaining files');
+  assert.ok(revokedAfterCancel.length >= 1, 'In-flight items completing after cancel must be cleaned up');
+});
+
+test('paper roll width options (50, 60, 90 cm) pack optimal columns across all 5 photo presets without exceeding roll width', async () => {
+  const {
+    PAPER_ROLL_WIDTH_OPTIONS,
+    PHOTO_SIZE_PRESETS,
+    applyPaperRollWidth,
+    applyPhotoSizePreset,
+  } = await import('./sheetLayout');
+
+  assert.deepEqual(PAPER_ROLL_WIDTH_OPTIONS, [50, 60, 90]);
+  assert.equal(DEFAULT_SHEET_CONFIG.maxPaperWidthCm, 60);
+
+  // Verify every preset on every paper roll width fits strictly within the roll width
+  for (const rollWidth of PAPER_ROLL_WIDTH_OPTIONS) {
+    for (const preset of PHOTO_SIZE_PRESETS) {
+      const cfg = applyPhotoSizePreset(
+        { ...DEFAULT_SHEET_CONFIG, maxPaperWidthCm: rollWidth },
+        preset.id
+      );
+      const geom = computeSheetGeometry(cfg);
+      assert.equal(cfg.maxPaperWidthCm, rollWidth);
+      assert.ok(
+        geom.totalWidthCm <= rollWidth,
+        `Preset ${preset.id} on ${rollWidth}cm roll produced ${geom.totalWidthCm}cm (> ${rollWidth}cm)`
+      );
+    }
+  }
+
+  // Switching 13x18cm between 50, 60, and 90 cm rolls adjusts columns cleanly (2, 3, 4 cols)
+  const on50 = applyPaperRollWidth(DEFAULT_SHEET_CONFIG, 50);
+  assert.equal(on50.cols, 2);
+  assert.ok(computeSheetGeometry(on50).totalWidthCm <= 50);
+
+  const on90 = applyPaperRollWidth(on50, 90);
+  assert.equal(on90.cols, 4);
+  assert.ok(computeSheetGeometry(on90).totalWidthCm > 60);
+  assert.ok(computeSheetGeometry(on90).totalWidthCm <= 90);
+
+  const backTo60 = applyPaperRollWidth(on90, 60);
+  assert.equal(backTo60.cols, 3);
+  assert.equal(computeSheetGeometry(backTo60).totalWidthCm, 56.52);
+});
+
+
+
