@@ -1,0 +1,6 @@
+{
+  "name": "LabSheet 13x18 — Hệ thống Dàn Ảnh In Cuộn Tự Động",
+  "description": "Ứng dụng dàn ảnh in lab 13x18cm (9 ảnh/sheet) tự động căn lề, tự động fit cắt giữa khung hình, kéo thả pan/zoom từng khung và xuất file in chuẩn 300 DPI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
